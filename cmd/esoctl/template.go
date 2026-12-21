@@ -100,7 +100,7 @@ func templateRun(_ *cobra.Command, _ []string) error {
 		return fmt.Errorf("could not unmarshal secret: %w", err)
 	}
 
-	execute, err := template.EngineForVersion(tmpl.EngineVersion)
+	execute, err := template.EngineForVersion(ctx, tmpl.EngineVersion)
 	if err != nil {
 		return err
 	}

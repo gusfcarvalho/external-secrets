@@ -6,6 +6,22 @@ Each data value is interpreted as a [Go template](https://golang.org/pkg/text/te
 
 Rendered template values (including key rewrites) must be smaller than 1 MiB; rendering fails rather than truncating oversized values. Functions that can generate large values, such as `until`, `untilStep`, `seq`, `repeat`, `join`, `randAlpha`, `randAlphaNum`, `randBytes`, `randAscii`, `randNumeric`, `(n)indent`, and `replace`, also reject oversized arguments before allocating. Sequences are limited to endpoints within ±10,000. The complete Secret can have a lower effective size limit due to metadata and encoding overhead.
 
+### Resource limits
+
+Templates are rendered in a WebAssembly sandbox inside the controller, so a template cannot exhaust the controller's memory or CPU, whatever it does. This applies to `ExternalSecret` and `PushSecret` templates, key rewrite transforms and the webhook provider's templates. A template that exceeds a limit fails to render, with an error in the resource's status; other resources are not affected.
+
+| Controller flag | Default | Limit |
+|---|---|---|
+| `--template-render-timeout` | `10s` | Time to render all templates of one resource. |
+| `--template-render-memory` | `32` | Memory in MiB of one render, whatever the size of its input (16 to 4096). The default is sized for parsing 100 KiB of YAML with `fromYaml`; it also parses up to 1 MiB of JSON with `fromJson`. Raise it for larger YAML documents. |
+| `--template-max-concurrent-renders` | `1` | How many renders run at once. Further renders wait. |
+
+Set them with `extraArgs` in the Helm chart. Templates use at most `--template-max-concurrent-renders` × `--template-render-memory` MiB. By default one render runs at a time, which costs nothing with the default `--concurrent=1`. If you raise `--concurrent` for resources with templates, raise `--template-max-concurrent-renders` with it, up to 2 × `--concurrent` (one for each `ExternalSecret` and `PushSecret` worker); otherwise the workers wait for each other to render. Waiting does not count against the time budget.
+
+The defaults were measured on amd64 and arm64, where the sandbox compiles the template engine to machine code. On other architectures, such as ppc64le and s390x, it interprets it instead, and heavy templates take about 10 times longer: parsing 1 MiB of JSON with `fromJson`, or hashing with `bcrypt` and `htpasswd`, can exceed the 10 s budget there. Small templates still take well under a second. On those hosts, or on slow nodes, time your heaviest templates and raise `--template-render-timeout` to fit them.
+
+Functions such as `now` and `date` use the time zone that the controller's `TZ` environment variable names, or UTC if it is not set; the controller's `/etc/localtime` is not read.
+
 !!! note
 
     Consider using camelcase when defining  **.'spec.data.secretkey'**, example: serviceAccountToken

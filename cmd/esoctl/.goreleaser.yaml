@@ -1,4 +1,8 @@
 version: 2
+before:
+  hooks:
+    # esoctl embeds the template sandbox guest, which is built, not committed.
+    - make template.sandbox
 builds:
   - id: default
     binary: esoctl

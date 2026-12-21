@@ -415,7 +415,7 @@ func (r *Reconciler) renderTemplatedManifest(ctx context.Context, es *esv1.Exter
 	log.V(1).Info("template render started")
 	defer log.V(1).Info("template render finished")
 
-	execute, err := template.EngineForVersion(es.Spec.Target.Template.EngineVersion)
+	execute, err := template.EngineForVersion(ctx, es.Spec.Target.Template.EngineVersion)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get template engine: %w", err)
 	}

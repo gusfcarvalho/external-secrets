@@ -196,7 +196,7 @@ func (r *Reconciler) handleGenerateSecrets(
 		generatorState.EnqueueSetLatest(ctx, generatorStateKey(i), namespace, generatorResource, impl, newState)
 	}
 	// rewrite the keys if needed
-	secretMap, err = esutils.RewriteMap(remoteRef.Rewrite, secretMap)
+	secretMap, err = esutils.RewriteMap(ctx, remoteRef.Rewrite, secretMap)
 	if err != nil {
 		return nil, fmt.Errorf(errRewrite, err)
 	}
@@ -237,7 +237,7 @@ func (r *Reconciler) handleExtractSecrets(
 	}
 
 	// rewrite the keys if needed
-	secretMap, err = esutils.RewriteMap(remoteRef.Rewrite, secretMap)
+	secretMap, err = esutils.RewriteMap(ctx, remoteRef.Rewrite, secretMap)
 	if err != nil {
 		return nil, fmt.Errorf(errRewrite, err)
 	}
@@ -288,7 +288,7 @@ func (r *Reconciler) handleFindAllSecrets(
 	}
 
 	// rewrite the keys if needed
-	secretMap, err = esutils.RewriteMap(remoteRef.Rewrite, secretMap)
+	secretMap, err = esutils.RewriteMap(ctx, remoteRef.Rewrite, secretMap)
 	if err != nil {
 		return nil, fmt.Errorf(errRewrite, err)
 	}

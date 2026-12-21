@@ -35,6 +35,11 @@ make test
 make lint
 ```
 
+`make test` skips the template sandbox tests that run its WebAssembly guest, because compiling the guest is slow under the race detector. Run them when you change `runtime/template/`:
+```console
+make test.sandbox
+```
+
 Build the documentation:
 ```shell
 make docs

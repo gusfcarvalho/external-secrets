@@ -25,7 +25,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"text/template"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -56,6 +55,7 @@ import (
 	"github.com/external-secrets/external-secrets/runtime/esutils/resolvers"
 	"github.com/external-secrets/external-secrets/runtime/statemanager"
 	estemplate "github.com/external-secrets/external-secrets/runtime/template/v2"
+	"github.com/external-secrets/external-secrets/runtime/template/v2/render"
 	"github.com/external-secrets/external-secrets/runtime/util/locks"
 
 	// Load registered generators.
@@ -176,6 +176,9 @@ func shouldReconcilePushSecretUpdate(oldObj, newObj client.Object) bool {
 // - https://pkg.go.dev/sigs.k8s.io/controller-runtime/pkg/reconcile
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	log := r.Log.WithValues("pushsecret", req.NamespacedName)
+	// Every template of this reconcile, including rewrites and provider
+	// templates, shares one template time budget.
+	ctx = render.NewContext(ctx)
 
 	resourceLabels := ctrlmetrics.RefineNonConditionMetricLabels(map[string]string{"name": req.Name, "namespace": req.Namespace})
 	start := time.Now()
@@ -571,7 +574,7 @@ func (r *Reconciler) handlePushSecretDataForStore(
 		return out, fmt.Errorf("failed to filter dataTo: %w", err)
 	}
 
-	dataToEntries, bundleOverrides, err := r.expandDataTo(storeSecret, filteredDataTo)
+	dataToEntries, bundleOverrides, err := r.expandDataTo(ctx, storeSecret, filteredDataTo)
 	if err != nil {
 		return out, fmt.Errorf("failed to expand dataTo: %w", err)
 	}
@@ -974,7 +977,7 @@ func dataToMatchesStore(dataTo esapi.PushSecretDataTo, storeName, storeKind stri
 //
 // Returns the expanded entries, a bundleOverrides map (remoteKey -> filtered data),
 // and any error.
-func (r *Reconciler) expandDataTo(secret *v1.Secret, dataToList []esapi.PushSecretDataTo) ([]esapi.PushSecretData, map[string]map[string][]byte, error) {
+func (r *Reconciler) expandDataTo(ctx context.Context, secret *v1.Secret, dataToList []esapi.PushSecretDataTo) ([]esapi.PushSecretData, map[string]map[string][]byte, error) {
 	if len(dataToList) == 0 {
 		return nil, nil, nil
 	}
@@ -984,7 +987,7 @@ func (r *Reconciler) expandDataTo(secret *v1.Secret, dataToList []esapi.PushSecr
 	overallRemoteKeys := make(map[string]string)
 
 	for i, dataTo := range dataToList {
-		entries, keyMap, filteredData, err := r.expandSingleDataTo(secret, dataTo)
+		entries, keyMap, filteredData, err := r.expandSingleDataTo(ctx, secret, dataTo)
 		if err != nil {
 			return nil, nil, fmt.Errorf("dataTo[%d]: %w", i, err)
 		}
@@ -1040,7 +1043,7 @@ func recordBundleOverrides(overrides map[string]map[string][]byte, entries []esa
 //
 // Per-key mode: when dataTo.RemoteKey is empty, one PushSecretData entry is
 // produced per matched key. The third return value is nil.
-func (r *Reconciler) expandSingleDataTo(secret *v1.Secret, dataTo esapi.PushSecretDataTo) ([]esapi.PushSecretData, map[string]string, map[string][]byte, error) {
+func (r *Reconciler) expandSingleDataTo(ctx context.Context, secret *v1.Secret, dataTo esapi.PushSecretDataTo) ([]esapi.PushSecretData, map[string]string, map[string][]byte, error) {
 	if dataTo.RemoteKey != "" && len(dataTo.Rewrite) > 0 {
 		return nil, nil, nil, fmt.Errorf("remoteKey and rewrite are mutually exclusive: rewrite is only supported in per-key mode (without remoteKey)")
 	}
@@ -1097,7 +1100,7 @@ func (r *Reconciler) expandSingleDataTo(secret *v1.Secret, dataTo esapi.PushSecr
 		return []esapi.PushSecretData{entry}, keyMap, matchedData, nil
 	}
 
-	keyMap, err := rewriteWithKeyMapping(dataTo.Rewrite, matchedData)
+	keyMap, err := rewriteWithKeyMapping(ctx, dataTo.Rewrite, matchedData)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("rewrite failed: %w", err)
 	}
@@ -1204,24 +1207,29 @@ func anyStoreMatchesSelector(kind string, selector labels.Selector, stores map[e
 }
 
 // rewriteWithKeyMapping applies rewrites and returns originalKey -> rewrittenKey mapping.
-func rewriteWithKeyMapping(rewrites []esapi.PushSecretRewrite, data map[string][]byte) (map[string]string, error) {
+func rewriteWithKeyMapping(ctx context.Context, rewrites []esapi.PushSecretRewrite, data map[string][]byte) (map[string]string, error) {
 	keyMap := make(map[string]string, len(data))
 	for k := range data {
 		keyMap[k] = k
 	}
 
 	for i, op := range rewrites {
-		applyFn, err := compileRewrite(op)
+		applyFn, err := compileRewrite(ctx, op)
 		if err != nil {
 			return nil, fmt.Errorf("rewrite[%d]: %w", i, err)
 		}
+		origKeys := slices.Sorted(maps.Keys(keyMap))
+		currentKeys := make([]string, len(origKeys))
+		for j, origKey := range origKeys {
+			currentKeys[j] = keyMap[origKey]
+		}
+		newKeys, err := applyFn(currentKeys)
+		if err != nil {
+			return nil, fmt.Errorf("rewrite[%d]%w", i, err)
+		}
 		newKeyMap := make(map[string]string, len(keyMap))
-		for origKey, currentKey := range keyMap {
-			newKey, err := applyFn(currentKey)
-			if err != nil {
-				return nil, fmt.Errorf("rewrite[%d] on key %q: %w", i, currentKey, err)
-			}
-			newKeyMap[origKey] = newKey
+		for j, origKey := range origKeys {
+			newKeyMap[origKey] = newKeys[j]
 		}
 		keyMap = newKeyMap
 	}
@@ -1230,9 +1238,11 @@ func rewriteWithKeyMapping(rewrites []esapi.PushSecretRewrite, data map[string][
 }
 
 // compileRewrite pre-compiles a rewrite operation (regexp or template) and
-// returns a function that applies it to a key. This avoids re-compiling the
-// same regexp or re-parsing the same template for every key.
-func compileRewrite(op esapi.PushSecretRewrite) (func(string) (string, error), error) {
+// returns a function that applies it to a list of keys. This avoids
+// re-compiling the same regexp for every key, and renders a template for all
+// keys in one template sandbox batch. Errors start with " on key" or ":", to
+// follow "rewrite[i]".
+func compileRewrite(ctx context.Context, op esapi.PushSecretRewrite) (func([]string) ([]string, error), error) {
 	// compileRewrite runs once per rewrite operation, so this is a budget per operation.
 	budget := esutils.MaxRewrittenKeysBytes
 	switch {
@@ -1242,26 +1252,45 @@ func compileRewrite(op esapi.PushSecretRewrite) (func(string) (string, error), e
 			return nil, fmt.Errorf("invalid regexp %q: %w", op.Regexp.Source, err)
 		}
 		target := op.Regexp.Target
-		return func(key string) (string, error) {
-			return esutils.ReplaceKeyBounded(re, key, target, &budget)
+		return func(keys []string) ([]string, error) {
+			out := make([]string, len(keys))
+			for i, key := range keys {
+				newKey, err := esutils.ReplaceKeyBounded(re, key, target, &budget)
+				if err != nil {
+					return nil, fmt.Errorf(" on key %q: %w", key, err)
+				}
+				out[i] = newKey
+			}
+			return out, nil
 		}, nil
 	case op.Transform != nil:
-		tmpl, err := template.New("t").Funcs(estemplate.FuncMap()).Parse(op.Transform.Template)
-		if err != nil {
-			return nil, fmt.Errorf("invalid template: %w", err)
-		}
-		return func(key string) (string, error) {
-			result, err := estemplate.ExecuteTemplate(tmpl, map[string]string{"value": key})
+		source := op.Transform.Template
+		return func(keys []string) ([]string, error) {
+			items := make([]map[string]string, len(keys))
+			for i, key := range keys {
+				items[i] = map[string]string{"value": key}
+			}
+			results, err := estemplate.RenderEach(ctx, "t", source, items)
+			if te, ok := errors.AsType[*render.TemplateError](err); ok {
+				if te.Phase == render.PhaseParse {
+					return nil, fmt.Errorf(": invalid template: %w", err)
+				}
+				return nil, fmt.Errorf(" on key %q: template exec: %w", keys[te.Index], err)
+			}
 			if err != nil {
-				return "", fmt.Errorf("template exec: %w", err)
+				return nil, fmt.Errorf(": template exec: %w", err)
 			}
-			if budget -= len(result); budget < 0 {
-				return "", fmt.Errorf("transform rewrite result exceeds %d bytes", esutils.MaxRewrittenKeysBytes)
+			out := make([]string, len(keys))
+			for i, key := range keys {
+				if budget -= len(results[i]); budget < 0 {
+					return nil, fmt.Errorf(" on key %q: transform rewrite result exceeds %d bytes", key, esutils.MaxRewrittenKeysBytes)
+				}
+				out[i] = string(results[i])
 			}
-			return string(result), nil
+			return out, nil
 		}, nil
 	default:
-		return func(key string) (string, error) { return key, nil }, nil
+		return func(keys []string) ([]string, error) { return keys, nil }, nil
 	}
 }
 

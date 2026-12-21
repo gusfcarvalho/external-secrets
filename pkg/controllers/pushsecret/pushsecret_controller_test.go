@@ -2952,9 +2952,9 @@ var _ = Describe("mergeDataEntries unit tests", func() {
 		})
 
 		It("should bound transform rewrites", func() {
-			rewrite, err := compileRewrite(v1alpha1.PushSecretRewrite{Transform: &esv1.ExternalSecretRewriteTransform{Template: `{{ until 35000000 | join " " }}`}})
+			rewrite, err := compileRewrite(context.Background(), v1alpha1.PushSecretRewrite{Transform: &esv1.ExternalSecretRewriteTransform{Template: `{{ until 35000000 | join " " }}`}})
 			Expect(err).ToNot(HaveOccurred())
-			_, err = rewrite("key")
+			_, err = rewrite([]string{"key"})
 			Expect(err).To(MatchError(ContainSubstring("safety limit")))
 		})
 
@@ -2964,7 +2964,7 @@ var _ = Describe("mergeDataEntries unit tests", func() {
 			for i := range rewrites {
 				rewrites[i].Regexp = &esv1.ExternalSecretRewriteRegexp{Source: "^.*$", Target: "$0$0"}
 			}
-			_, err := rewriteWithKeyMapping(rewrites, map[string][]byte{"k": nil})
+			_, err := rewriteWithKeyMapping(context.Background(), rewrites, map[string][]byte{"k": nil})
 			Expect(err).To(MatchError(ContainSubstring("may exceed")))
 		})
 
@@ -2975,7 +2975,7 @@ var _ = Describe("mergeDataEntries unit tests", func() {
 				many[fmt.Sprintf("%0250d", i)] = nil
 			}
 			rewrites := []v1alpha1.PushSecretRewrite{{Transform: &esv1.ExternalSecretRewriteTransform{Template: "{{ .value }}"}}}
-			_, err := rewriteWithKeyMapping(rewrites, many)
+			_, err := rewriteWithKeyMapping(context.Background(), rewrites, many)
 			Expect(err).To(MatchError(ContainSubstring("exceeds")))
 		})
 

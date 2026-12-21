@@ -668,7 +668,7 @@ func TestRewrite(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := RewriteMap(tt.args.operations, tt.args.in)
+			got, err := RewriteMap(context.Background(), tt.args.operations, tt.args.in)
 			if (err != nil) != tt.wantErr {
 				t.Errorf("RewriteMap() error = %v, wantErr %v", err, tt.wantErr)
 				return
@@ -681,7 +681,7 @@ func TestRewrite(t *testing.T) {
 }
 
 func TestRewriteTransformLimits(t *testing.T) {
-	_, err := RewriteTransform(esv1.ExternalSecretRewriteTransform{Template: `{{ until 35000000 | join " " }}`}, map[string][]byte{"key": []byte("value")})
+	_, err := RewriteTransform(context.Background(), esv1.ExternalSecretRewriteTransform{Template: `{{ until 35000000 | join " " }}`}, map[string][]byte{"key": []byte("value")})
 	assert.ErrorContains(t, err, "safety limit")
 }
 
@@ -691,7 +691,7 @@ func TestRewriteBounds(t *testing.T) {
 	for i := range chain {
 		chain[i].Regexp = &esv1.ExternalSecretRewriteRegexp{Source: "^.*$", Target: "$0$0"}
 	}
-	_, err := RewriteMap(chain, map[string][]byte{"k": nil})
+	_, err := RewriteMap(context.Background(), chain, map[string][]byte{"k": nil})
 	assert.ErrorContains(t, err, "may exceed")
 
 	// One rule: 100000 references x a 100-byte key would build 10 MB.
@@ -708,7 +708,7 @@ func TestRewriteBounds(t *testing.T) {
 	}
 	_, err = RewriteRegexp(esv1.ExternalSecretRewriteRegexp{Source: "^a", Target: "b"}, many)
 	assert.ErrorContains(t, err, "may exceed")
-	_, err = RewriteTransform(esv1.ExternalSecretRewriteTransform{Template: "{{ .value }}"}, many)
+	_, err = RewriteTransform(context.Background(), esv1.ExternalSecretRewriteTransform{Template: "{{ .value }}"}, many)
 	assert.ErrorContains(t, err, "exceeds")
 }
 

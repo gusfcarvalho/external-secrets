@@ -22,12 +22,16 @@ LOCALBIN ?= $(shell pwd)/bin
 $(LOCALBIN):
 	mkdir -p $(LOCALBIN)
 
+.PHONY: template.sandbox
+template.sandbox: ## Build the template sandbox guest module that esoctl embeds
+	cd ../../runtime && go generate ./template/v2/sandbox/
+
 .PHONY: build
-build: ## Build binary for the specified arch
+build: template.sandbox ## Build binary for the specified arch
 	go build -o '$(LOCALBIN)/esoctl' -trimpath -ldflags="-s -w -X 'main.version=$(VERSION)'" .
 
 .PHONY: binaries
-binaries: ## Build release binaries for all major OSs.
+binaries: template.sandbox ## Build release binaries for all major OSs.
 	@rm -fr dist
 	@mkdir -p dist
 	GOOS=linux GOARCH=amd64 go build -o dist/esoctl-linux-amd64 -trimpath -ldflags="-s -w -X 'main.version=$(VERSION)'" .

@@ -61,6 +61,7 @@ import (
 	ctrlutil "github.com/external-secrets/external-secrets/pkg/controllers/util"
 	"github.com/external-secrets/external-secrets/runtime/esutils"
 	"github.com/external-secrets/external-secrets/runtime/esutils/resolvers"
+	"github.com/external-secrets/external-secrets/runtime/template/v2/render"
 
 	// Loading registered generators.
 	_ "github.com/external-secrets/external-secrets/pkg/register"
@@ -178,6 +179,9 @@ type Reconciler struct {
 // and updates/creates a Kubernetes secret based on them.
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result, err error) {
 	log := r.Log.WithValues("ExternalSecret", req.NamespacedName)
+	// Every template of this reconcile, including rewrites, generators and
+	// provider templates, shares one template time budget.
+	ctx = render.NewContext(ctx)
 
 	resourceLabels := ctrlmetrics.RefineNonConditionMetricLabels(map[string]string{"name": req.Name, "namespace": req.Namespace})
 	start := time.Now()

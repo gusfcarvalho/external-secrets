@@ -53,7 +53,7 @@ func (r *Reconciler) applyTemplate(ctx context.Context, ps *v1alpha1.PushSecret,
 		return err
 	}
 
-	execute, err := template.EngineForVersion(esv1.TemplateEngineV2)
+	execute, err := template.EngineForVersion(ctx, esv1.TemplateEngineV2)
 	if err != nil {
 		return err
 	}

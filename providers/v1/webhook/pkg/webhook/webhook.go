@@ -27,7 +27,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	tpl "text/template"
 
 	"github.com/Azure/go-ntlmssp"
 	"github.com/PaesslerAG/jsonpath"
@@ -218,13 +217,13 @@ func (w *Webhook) GetWebhookData(ctx context.Context, provider *Spec, ref *esv1.
 	}
 
 	// set url
-	url, err := ExecuteTemplateString(provider.URL, escapedData)
+	url, err := ExecuteTemplateString(ctx, provider.URL, escapedData)
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse url: %w", err)
 	}
 
 	// set body
-	body, err := ExecuteTemplate(provider.Body, rawData)
+	body, err := ExecuteTemplate(ctx, provider.Body, rawData)
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse body: %w", err)
 	}
@@ -255,7 +254,7 @@ func (w *Webhook) PushWebhookData(ctx context.Context, provider *Spec, data []by
 	}
 	rawData["remoteRef"][remoteKey.GetRemoteKey()] = string(data)
 
-	url, err := ExecuteTemplateString(provider.URL, escapedData)
+	url, err := ExecuteTemplateString(ctx, provider.URL, escapedData)
 	if err != nil {
 		return fmt.Errorf("failed to parse url: %w", err)
 	}
@@ -264,7 +263,7 @@ func (w *Webhook) PushWebhookData(ctx context.Context, provider *Spec, data []by
 	if bodyt == "" {
 		bodyt = fmt.Sprintf("{{ .remoteRef.%s }}", remoteKey.GetRemoteKey())
 	}
-	body, err := ExecuteTemplate(bodyt, rawData)
+	body, err := ExecuteTemplate(ctx, bodyt, rawData)
 	if err != nil {
 		return fmt.Errorf("failed to parse body: %w", err)
 	}
@@ -283,7 +282,7 @@ func (w *Webhook) executeRequest(ctx context.Context, provider *Spec, data []byt
 	}
 
 	if provider.Headers != nil {
-		req, err = w.ReqAddHeaders(req, provider, rawData)
+		req, err = w.ReqAddHeaders(ctx, req, provider, rawData)
 		if err != nil {
 			return nil, err
 		}
@@ -329,11 +328,11 @@ func (w *Webhook) executeRequest(ctx context.Context, provider *Spec, data []byt
 }
 
 // ReqAddHeaders adds headers to an HTTP request based on provider configuration.
-func (w *Webhook) ReqAddHeaders(r *http.Request, provider *Spec, rawData map[string]map[string]string) (*http.Request, error) {
+func (w *Webhook) ReqAddHeaders(ctx context.Context, r *http.Request, provider *Spec, rawData map[string]map[string]string) (*http.Request, error) {
 	reqWithHeaders := r
 
 	for hKey, hValueTpl := range provider.Headers {
-		hValue, err := ExecuteTemplateString(hValueTpl, rawData)
+		hValue, err := ExecuteTemplateString(ctx, hValueTpl, rawData)
 		if err != nil {
 			return nil, fmt.Errorf("failed to parse header %s: %w", hKey, err)
 		}
@@ -441,8 +440,8 @@ func (w *Webhook) GetCACertPool(ctx context.Context, provider *Spec) (*x509.Cert
 }
 
 // ExecuteTemplateString executes a template and returns the result as a string.
-func ExecuteTemplateString(tmpl string, data map[string]map[string]string) (string, error) {
-	result, err := ExecuteTemplate(tmpl, data)
+func ExecuteTemplateString(ctx context.Context, tmpl string, data map[string]map[string]string) (string, error) {
+	result, err := ExecuteTemplate(ctx, tmpl, data)
 	if err != nil {
 		return "", err
 	}
@@ -450,18 +449,15 @@ func ExecuteTemplateString(tmpl string, data map[string]map[string]string) (stri
 }
 
 // ExecuteTemplate executes a template and returns the result as a bytes.Buffer.
-// Rendering goes through the shared bounded executor so a tenant-supplied
-// template cannot grow the output without limit.
-func ExecuteTemplate(tmpl string, data map[string]map[string]string) (bytes.Buffer, error) {
+// It renders in the template sandbox, so a tenant-supplied template cannot
+// exhaust the controller's memory or CPU. It renders with the Renderer that ctx
+// carries, so it shares the time budget of the object being reconciled.
+func ExecuteTemplate(ctx context.Context, tmpl string, data map[string]map[string]string) (bytes.Buffer, error) {
 	var result bytes.Buffer
 	if tmpl == "" {
 		return result, nil
 	}
-	urlt, err := tpl.New("webhooktemplate").Funcs(template.FuncMap()).Parse(tmpl)
-	if err != nil {
-		return result, err
-	}
-	out, err := template.ExecuteTemplate(urlt, data)
+	out, err := template.RenderNested(ctx, "webhooktemplate", tmpl, data)
 	if err != nil {
 		return result, err
 	}

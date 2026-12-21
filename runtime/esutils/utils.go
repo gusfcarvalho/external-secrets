@@ -36,7 +36,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	template "text/template"
 	"time"
 	"unicode"
 
@@ -58,6 +57,7 @@ import (
 	"github.com/external-secrets/external-secrets/runtime/decoding"
 	"github.com/external-secrets/external-secrets/runtime/esutils/resolvers"
 	estemplate "github.com/external-secrets/external-secrets/runtime/template/v2"
+	"github.com/external-secrets/external-secrets/runtime/template/v2/render"
 )
 
 var (
@@ -82,12 +82,13 @@ func MergeByteMap(dst, src map[string][]byte) map[string][]byte {
 	return dst
 }
 
-// RewriteMap applies a series of rewrite operations to the input map.
-func RewriteMap(operations []esv1.ExternalSecretRewrite, in map[string][]byte) (map[string][]byte, error) {
+// RewriteMap applies a series of rewrite operations to the input map. Transform
+// templates render with the Renderer that ctx carries (render.NewContext).
+func RewriteMap(ctx context.Context, operations []esv1.ExternalSecretRewrite, in map[string][]byte) (map[string][]byte, error) {
 	out := in
 	var err error
 	for i, op := range operations {
-		out, err = handleRewriteOperation(op, out)
+		out, err = handleRewriteOperation(ctx, op, out)
 		if err != nil {
 			return nil, fmt.Errorf("failed rewrite operation[%v]: %w", i, err)
 		}
@@ -95,14 +96,14 @@ func RewriteMap(operations []esv1.ExternalSecretRewrite, in map[string][]byte) (
 	return out, nil
 }
 
-func handleRewriteOperation(op esv1.ExternalSecretRewrite, in map[string][]byte) (map[string][]byte, error) {
+func handleRewriteOperation(ctx context.Context, op esv1.ExternalSecretRewrite, in map[string][]byte) (map[string][]byte, error) {
 	switch {
 	case op.Merge != nil:
 		return RewriteMerge(*op.Merge, in)
 	case op.Regexp != nil:
 		return RewriteRegexp(*op.Regexp, in)
 	case op.Transform != nil:
-		return RewriteTransform(*op.Transform, in)
+		return RewriteTransform(ctx, *op.Transform, in)
 	default:
 		return in, nil
 	}
@@ -243,24 +244,32 @@ func ReplaceKeyBounded(re *regexp.Regexp, key, target string, budget *int) (stri
 }
 
 // RewriteTransform applies string transformation on each secret key name to rewrite.
-func RewriteTransform(operation esv1.ExternalSecretRewriteTransform, in map[string][]byte) (map[string][]byte, error) {
-	out := make(map[string][]byte)
-
-	tmpl, err := template.New("transform").Funcs(estemplate.FuncMap()).Parse(operation.Template)
+// The template renders once per key, in the template sandbox, with the Renderer
+// that ctx carries.
+func RewriteTransform(ctx context.Context, operation esv1.ExternalSecretRewriteTransform, in map[string][]byte) (map[string][]byte, error) {
+	keys := slices.Sorted(maps.Keys(in))
+	items := make([]map[string]string, len(keys))
+	for i, key := range keys {
+		items[i] = map[string]string{"value": key}
+	}
+	results, err := estemplate.RenderEach(ctx, "transform", operation.Template, items)
+	if te, ok := errors.AsType[*render.TemplateError](err); ok {
+		if te.Phase == render.PhaseParse {
+			return nil, fmt.Errorf("transform failed with failed to parse template: %w", err)
+		}
+		return nil, fmt.Errorf("transform failed with failed to execute template for key %q: %w", keys[te.Index], err)
+	}
 	if err != nil {
-		return nil, fmt.Errorf("transform failed with failed to parse template: %w", err)
+		return nil, fmt.Errorf("transform failed: %w", err)
 	}
 
+	out := make(map[string][]byte, len(keys))
 	budget := MaxRewrittenKeysBytes
-	for key, value := range in {
-		result, err := estemplate.ExecuteTemplate(tmpl, map[string]string{"value": key})
-		if err != nil {
-			return nil, fmt.Errorf("transform failed with failed to execute template for key %q: %w", key, err)
-		}
-		if budget -= len(result); budget < 0 {
+	for i, key := range keys {
+		if budget -= len(results[i]); budget < 0 {
 			return nil, fmt.Errorf("transform rewrite result exceeds %d bytes", MaxRewrittenKeysBytes)
 		}
-		out[string(result)] = value
+		out[string(results[i])] = in[key]
 	}
 
 	return out, nil

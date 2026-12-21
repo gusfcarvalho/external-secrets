@@ -122,6 +122,12 @@ test: generate envtest ## Run tests
 	    go test -tags $(PROVIDER) work -v -race -coverprofile cover.out
 	@$(OK) go test unit-tests
 
+.PHONY: test.sandbox
+test.sandbox: template.sandbox ## Run the template sandbox tests that run the guest module (make test skips them)
+	@$(INFO) go test template sandbox
+	@cd runtime && ESO_SANDBOX_TESTS=1 go test -v -race -coverprofile ../cover-sandbox.out ./template/v2/sandbox/...
+	@$(OK) go test template sandbox
+
 .PHONY: test.e2e
 test.e2e: generate ## Run e2e tests
 	@$(INFO) go test e2e-tests
@@ -209,6 +215,12 @@ bare-http-transport.check: ## Forbid bare http.Transport literals that bypass HT
 generate: controller-gen ## Generate code and crds
 	@CONTROLLER_GEN=$(CONTROLLER_GEN) ./hack/crd.generate.sh $(BUNDLE_DIR) $(CRD_DIR)
 	@$(OK) Finished generating deepcopy and crds
+	@$(MAKE) template.sandbox
+
+.PHONY: template.sandbox
+template.sandbox: ## Build the template sandbox guest modules that the binaries embed
+	@cd runtime && go generate ./template/v2/sandbox/
+	@$(OK) Finished building the template sandbox
 
 # ====================================================================================
 # Local Utility

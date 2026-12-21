@@ -19,13 +19,11 @@ package template
 import (
 	"strings"
 	"testing"
-	"text/template"
 
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 
 	esapi "github.com/external-secrets/external-secrets/apis/externalsecrets/v1"
-	"github.com/external-secrets/external-secrets/runtime/template/v2/sprig"
 )
 
 func TestTemplateLimits(t *testing.T) {
@@ -61,20 +59,4 @@ func TestTemplateLimits(t *testing.T) {
 			require.Equal(t, []byte("0,1,2 1 2 3 xx"), secret.Data["key"])
 		})
 	}
-}
-
-func TestExecuteTemplateOutputBoundary(t *testing.T) {
-	tmpl := template.Must(template.New("test").Parse(`{{ .a }}{{ .b }}`))
-	output, err := ExecuteTemplate(tmpl, map[string]string{"a": strings.Repeat("x", sprig.MaxGeneratedBytes-1), "b": "y"})
-	require.NoError(t, err)
-	require.Len(t, output, sprig.MaxGeneratedBytes)
-
-	output, err = ExecuteTemplate(tmpl, map[string]string{"a": strings.Repeat("x", sprig.MaxGeneratedBytes), "b": "y"})
-	require.ErrorContains(t, err, "template output exceeds")
-	require.Nil(t, output)
-
-	literal := template.Must(template.New("literal").Parse(strings.Repeat("x", sprig.MaxGeneratedBytes+1)))
-	output, err = ExecuteTemplate(literal, nil)
-	require.ErrorContains(t, err, "template output exceeds")
-	require.Nil(t, output)
 }

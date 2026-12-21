@@ -6,6 +6,7 @@
 /cmd/esoctl/dist
 /vendor
 cover.out
+cover-sandbox.out
 
 #ignore go workspace
 go.work
@@ -86,3 +87,7 @@ tests/crds/*.yml
 .env.test.local
 .env.production.local
 .envrc
+
+# template sandbox guest modules, built by make generate
+runtime/template/v2/sandbox/wasm/*.wasm
+runtime/template/v2/sandbox/testdata/*.wasm

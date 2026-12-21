@@ -18,6 +18,7 @@ limitations under the License.
 package template
 
 import (
+	"context"
 	"fmt"
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -30,11 +31,13 @@ import (
 type ExecFunc func(tpl, data map[string][]byte, scope esapi.TemplateScope, target string, secret client.Object, valueDecodingStrategy esapi.ExternalSecretDecodingStrategy) error
 
 // EngineForVersion returns the appropriate template engine for the given version.
-func EngineForVersion(version esapi.TemplateEngineVersion) (ExecFunc, error) {
+// The returned function renders in the template sandbox with the Renderer that
+// ctx carries (render.NewContext), so it shares the object's time budget.
+func EngineForVersion(ctx context.Context, version esapi.TemplateEngineVersion) (ExecFunc, error) {
 	// We want to leave this for new versions
 	switch version { //nolint:gocritic
 	case esapi.TemplateEngineV2:
-		return v2.Execute, nil
+		return v2.NewExecutor(ctx).Execute, nil
 	}
 	return nil, fmt.Errorf("unsupported template engine version: %s", version)
 }

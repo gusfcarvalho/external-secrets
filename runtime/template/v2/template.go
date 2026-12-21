@@ -17,12 +17,13 @@ limitations under the License.
 package template
 
 import (
-	"bytes"
+	"context"
+	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"strconv"
 	"strings"
-	tpl "text/template"
 
 	"github.com/spf13/pflag"
 	corev1 "k8s.io/api/core/v1"
@@ -33,34 +34,8 @@ import (
 	esapi "github.com/external-secrets/external-secrets/apis/externalsecrets/v1"
 	"github.com/external-secrets/external-secrets/runtime/decoding"
 	"github.com/external-secrets/external-secrets/runtime/feature"
-	"github.com/external-secrets/external-secrets/runtime/template/v2/sprig"
+	"github.com/external-secrets/external-secrets/runtime/template/v2/render"
 )
-
-var tplFuncs = tpl.FuncMap{
-	"pkcs12key":      pkcs12key,
-	"pkcs12keyPass":  pkcs12keyPass,
-	"pkcs12cert":     pkcs12cert,
-	"pkcs12certPass": pkcs12certPass,
-
-	"pemToPkcs12":               pemToPkcs12,
-	"pemToPkcs12Pass":           pemToPkcs12Pass,
-	"fullPemToPkcs12":           fullPemToPkcs12,
-	"fullPemToPkcs12Pass":       fullPemToPkcs12Pass,
-	"pemTruststoreToPKCS12":     pemTruststoreToPKCS12,
-	"pemTruststoreToPKCS12Pass": pemTruststoreToPKCS12Pass,
-
-	"filterPEM":       filterPEM,
-	"filterCertChain": filterCertChain,
-	"certSANs":        certSANs,
-
-	"jwkPublicKeyPem":  jwkPublicKeyPem,
-	"jwkPrivateKeyPem": jwkPrivateKeyPem,
-
-	"toYaml":   toYAML,
-	"fromYaml": fromYAML,
-
-	"rsaDecrypt": rsaDecrypt,
-}
 
 var leftDelim, rightDelim string
 
@@ -69,22 +44,12 @@ var (
 	errConvertingToObject       = "failed to convert unstructured to object: %w"
 )
 
-// FuncMap returns the template function map so other templating calls can use the same extra functions.
-func FuncMap() tpl.FuncMap {
-	return tplFuncs
-}
-
 const (
-	errParse        = "unable to parse template at key %s: %s"
-	errExecute      = "unable to execute template at key %s: %s"
-	errParsePrivKey = "unable to parse private key type"
-
-	pemTypeCertificate = "CERTIFICATE"
-	pemTypeKey         = "PRIVATE KEY"
+	errParse   = "unable to parse template at key %s: %s"
+	errExecute = "unable to execute template at key %s: %s"
 )
 
 func init() {
-	maps.Copy(tplFuncs, sprig.TxtFuncMap())
 	fs := pflag.NewFlagSet("template", pflag.ExitOnError)
 	fs.StringVar(&leftDelim, "template-left-delimiter", "{{", "templating left delimiter")
 	fs.StringVar(&rightDelim, "template-right-delimiter", "}}", "templating right delimiter")
@@ -144,13 +109,9 @@ func applyToTarget(k string, val []byte, target string, obj client.Object) error
 	return nil
 }
 
-func valueScopeApply(tplMap, data map[string][]byte, target string, secret client.Object, decodingStrategy esapi.ExternalSecretDecodingStrategy) error {
-	for k, v := range tplMap {
-		val, err := execute(k, string(v), data)
-		if err != nil {
-			return fmt.Errorf(errExecute, k, err)
-		}
-		val, err = decoding.Decode(decodingStrategy, val)
+func applyValues(keys []string, vals [][]byte, target string, secret client.Object, decodingStrategy esapi.ExternalSecretDecodingStrategy) error {
+	for i, k := range keys {
+		val, err := decoding.Decode(decodingStrategy, vals[i])
 		if err != nil {
 			return fmt.Errorf("failed to decode rendered template value for key %s: %w", k, err)
 		}
@@ -161,19 +122,14 @@ func valueScopeApply(tplMap, data map[string][]byte, target string, secret clien
 	return nil
 }
 
-func mapScopeApply(tpl string, data map[string][]byte, target string, secret client.Object, decodingStrategy esapi.ExternalSecretDecodingStrategy) error {
-	val, err := execute(tpl, tpl, data)
-	if err != nil {
-		return fmt.Errorf(errExecute, tpl, err)
-	}
-
+func mapScopeApply(val []byte, target string, secret client.Object, decodingStrategy esapi.ExternalSecretDecodingStrategy) error {
 	// See applyToTarget: switch on the lowercased target but keep the original
 	// case so nested paths are not lowercased (issue #6458).
 	switch strings.ToLower(target) {
 	case "annotations", "labels", "data":
 		// normal route
 		src := make(map[string]string)
-		err = yaml.Unmarshal(val, &src)
+		err := yaml.Unmarshal(val, &src)
 		if err != nil {
 			return fmt.Errorf("could not unmarshal template to 'map[string][]byte': %w", err)
 		}
@@ -202,69 +158,132 @@ func mapScopeApply(tpl string, data map[string][]byte, target string, secret cli
 	return applyParsedToPath(parsed, target, secret)
 }
 
+// Executor renders the templates of one object in the template sandbox
+// (runtime/template/v2/sandbox), with the Renderer of the object's context.
+type Executor struct {
+	r render.Renderer
+}
+
+// NewExecutor returns an Executor that renders with the Renderer that ctx
+// carries (render.NewContext), so it shares the object's time budget.
+func NewExecutor(ctx context.Context) *Executor {
+	return &Executor{r: render.FromContext(ctx)}
+}
+
 // Execute renders the secret data as template. If an error occurs processing is stopped immediately.
+// It renders with a time budget of its own; use an Executor to share one budget across calls for one object.
 func Execute(tpl, data map[string][]byte, scope esapi.TemplateScope, target string, secret client.Object, valueDecodingStrategy esapi.ExternalSecretDecodingStrategy) error {
+	return NewExecutor(context.Background()).Execute(tpl, data, scope, target, secret, valueDecodingStrategy)
+}
+
+// Execute renders the secret data as template. If an error occurs processing is stopped immediately.
+func (e *Executor) Execute(tpl, data map[string][]byte, scope esapi.TemplateScope, target string, secret client.Object, valueDecodingStrategy esapi.ExternalSecretDecodingStrategy) error {
 	if tpl == nil {
 		return nil
 	}
+	// One sandbox batch per call, in key order, so the result does not depend
+	// on map iteration order.
+	keys := slices.Sorted(maps.Keys(tpl))
 	switch scope {
 	case esapi.TemplateScopeKeysAndValues:
-		for _, v := range tpl {
-			err := mapScopeApply(string(v), data, target, secret, valueDecodingStrategy)
-			if err != nil {
+		names := make([]string, len(keys))
+		for i, k := range keys {
+			names[i] = string(tpl[k])
+		}
+		vals, err := e.render(names, names, data)
+		if err != nil {
+			return err
+		}
+		for _, val := range vals {
+			if err := mapScopeApply(val, target, secret, valueDecodingStrategy); err != nil {
 				return err
 			}
 		}
 	case esapi.TemplateScopeValues:
-		err := valueScopeApply(tpl, data, target, secret, valueDecodingStrategy)
+		sources := make([]string, len(keys))
+		for i, k := range keys {
+			sources[i] = string(tpl[k])
+		}
+		vals, err := e.render(keys, sources, data)
 		if err != nil {
 			return err
 		}
+		return applyValues(keys, vals, target, secret, valueDecodingStrategy)
 	default:
 		return fmt.Errorf("unknown scope '%v': expected 'Values' or 'KeysAndValues'", scope)
 	}
 	return nil
 }
 
-func execute(k, val string, data map[string][]byte) ([]byte, error) {
-	strValData := make(map[string]string, len(data))
-	for k := range data {
-		strValData[k] = string(data[k])
+// render renders sources[i], named names[i], with data in one sandbox batch.
+func (e *Executor) render(names, sources []string, data map[string][]byte) ([][]byte, error) {
+	flat := data
+	if flat == nil {
+		flat = map[string][]byte{}
 	}
-
-	t, err := tpl.New(k).
-		Option("missingkey=error").
-		Funcs(tplFuncs).
-		Delims(leftDelim, rightDelim).
-		Parse(val)
+	batch := render.Batch{
+		LeftDelim:  leftDelim,
+		RightDelim: rightDelim,
+		Data:       []render.Data{{Flat: flat}},
+		Templates:  make([]render.Template, len(sources)),
+	}
+	for i, src := range sources {
+		batch.Templates[i] = render.Template{Name: names[i], Source: []byte(src), MissingKeyError: true}
+	}
+	vals, err := e.r.Render(batch)
+	if te, ok := errors.AsType[*render.TemplateError](err); ok {
+		name := names[te.Index]
+		inner := fmt.Errorf(errExecute, name, te.Message)
+		if te.Phase == render.PhaseParse {
+			inner = fmt.Errorf(errParse, name, te.Message)
+		}
+		return nil, fmt.Errorf(errExecute, name, inner)
+	}
 	if err != nil {
-		return nil, fmt.Errorf(errParse, k, err)
+		return nil, fmt.Errorf("unable to execute templates: %w", err)
 	}
-	result, err := ExecuteTemplate(t, strValData)
-	if err != nil {
-		return nil, fmt.Errorf(errExecute, k, err)
-	}
-	return result, nil
+	return vals, nil
 }
 
-// ExecuteTemplate renders into a bounded buffer. The limit is per rendered value,
-// not per Secret; Kubernetes may impose a lower limit on the complete object.
-// shortcut: other template functions can still consume CPU or allocate before writing; sandbox execution for full tenant isolation.
-func ExecuteTemplate(t *tpl.Template, data any) ([]byte, error) {
-	buf := &limitedBuffer{}
-	if err := t.Execute(buf, data); err != nil {
+// RenderEach renders source once per item, in one sandbox batch, with the
+// Renderer that ctx carries: for example a rewrite template once per secret key. Missing keys
+// print "<no value>". On a template error it returns a *render.TemplateError
+// whose Index is the failed item.
+func RenderEach(ctx context.Context, name, source string, items []map[string]string) ([][]byte, error) {
+	batch := render.Batch{
+		Data:      make([]render.Data, len(items)),
+		Templates: make([]render.Template, len(items)),
+	}
+	for i, item := range items {
+		flat := make(map[string][]byte, len(item))
+		for k, v := range item {
+			flat[k] = []byte(v)
+		}
+		batch.Data[i] = render.Data{Flat: flat}
+		batch.Templates[i] = render.Template{Name: name, Source: []byte(source), Data: i}
+	}
+	return render.FromContext(ctx).Render(batch)
+}
+
+// RenderNested renders source with two-level data in the sandbox, with the
+// Renderer that ctx carries. Missing keys print "<no value>".
+func RenderNested(ctx context.Context, name, source string, data map[string]map[string]string) ([]byte, error) {
+	nested := make(map[string]map[string][]byte, len(data))
+	for k, inner := range data {
+		m := make(map[string][]byte, len(inner))
+		for ik, v := range inner {
+			m[ik] = []byte(v)
+		}
+		nested[k] = m
+	}
+	out, err := render.FromContext(ctx).Render(render.Batch{
+		Data:      []render.Data{{Nested: nested}},
+		Templates: []render.Template{{Name: name, Source: []byte(source)}},
+	})
+	if err != nil {
 		return nil, err
 	}
-	return buf.data.Bytes(), nil
-}
-
-type limitedBuffer struct{ data bytes.Buffer }
-
-func (b *limitedBuffer) Write(p []byte) (int, error) {
-	if len(p) > sprig.MaxGeneratedBytes-b.data.Len() {
-		return 0, fmt.Errorf("template output exceeds %d bytes", sprig.MaxGeneratedBytes)
-	}
-	return b.data.Write(p)
+	return out[0], nil
 }
 
 // setData sets the data field of the object.

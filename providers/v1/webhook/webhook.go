@@ -128,7 +128,7 @@ func (w *WebHook) DeleteSecret(ctx context.Context, remoteRef esv1.PushSecretRem
 		},
 	}
 
-	url, err := webhook.ExecuteTemplateString(provider.URL, escapedData)
+	url, err := webhook.ExecuteTemplateString(ctx, provider.URL, escapedData)
 	if err != nil {
 		return fmt.Errorf("failed to parse url: %w", err)
 	}
@@ -145,7 +145,7 @@ func (w *WebHook) DeleteSecret(ctx context.Context, remoteRef esv1.PushSecretRem
 		},
 	}
 	if provider.Headers != nil {
-		req, err = w.wh.ReqAddHeaders(req, provider, rawData)
+		req, err = w.wh.ReqAddHeaders(ctx, req, provider, rawData)
 		if err != nil {
 			return err
 		}
@@ -244,7 +244,7 @@ func (w *WebHook) GetSecret(ctx context.Context, ref esv1.ExternalSecretDataRemo
 	if err != nil {
 		return nil, err
 	}
-	resultJSONPath, err := webhook.ExecuteTemplateString(provider.Result.JSONPath, data)
+	resultJSONPath, err := webhook.ExecuteTemplateString(ctx, provider.Result.JSONPath, data)
 	if err != nil {
 		return nil, err
 	}
@@ -308,7 +308,7 @@ func (w *WebHook) GetSecretMap(ctx context.Context, ref esv1.ExternalSecretDataR
 	if err != nil {
 		return nil, fmt.Errorf("cannot get template data: %w", err)
 	}
-	resultJSONPath, err := webhook.ExecuteTemplateString(provider.Result.JSONPath, data)
+	resultJSONPath, err := webhook.ExecuteTemplateString(ctx, provider.Result.JSONPath, data)
 	if err != nil {
 		return nil, fmt.Errorf("cannot get templated json path: %w", err)
 	}

@@ -1,0 +1,59 @@
+name: Template sandbox
+
+# make test skips the tests that run the template sandbox's WebAssembly guest:
+# compiling it takes about 36 s and 1.7 GiB under -race. They run here, when
+# code the guest is built from or runs on changes.
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'runtime/template/**'
+      - 'runtime/go.mod'
+      - 'runtime/go.sum'
+      - 'go.mod'
+      - 'Makefile'
+      - '.github/workflows/template-sandbox.yml'
+  pull_request:
+    paths:
+      - 'runtime/template/**'
+      - 'runtime/go.mod'
+      - 'runtime/go.sum'
+      - 'go.mod'
+      - 'Makefile'
+      - '.github/workflows/template-sandbox.yml'
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  sandbox-tests:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: "go.mod"
+
+      - name: Run template sandbox tests
+        run: make test.sandbox
+
+      - name: Publish coverage
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        env:
+          CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
+        with:
+          flags: template-sandbox
+          files: ./cover-sandbox.out

@@ -99,7 +99,7 @@ func (r *Reconciler) ApplyTemplate(ctx context.Context, es *esv1.ExternalSecret,
 		maps.Insert(secret.Data, maps.All(dataMap))
 	}
 
-	execute, err := template.EngineForVersion(es.Spec.Target.Template.EngineVersion)
+	execute, err := template.EngineForVersion(ctx, es.Spec.Target.Template.EngineVersion)
 	if err != nil {
 		return err
 	}

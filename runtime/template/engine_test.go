@@ -17,6 +17,7 @@ limitations under the License.
 package template
 
 import (
+	"context"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -27,7 +28,7 @@ import (
 )
 
 func TestEngineForVersionSupportsDecodingStrategy(t *testing.T) {
-	exec, err := EngineForVersion(esapi.TemplateEngineV2)
+	exec, err := EngineForVersion(context.Background(), esapi.TemplateEngineV2)
 	require.NoError(t, err)
 
 	secret := &corev1.Secret{}
@@ -45,7 +46,7 @@ func TestEngineForVersionSupportsDecodingStrategy(t *testing.T) {
 }
 
 func TestEngineForVersionRejectsUnknownVersion(t *testing.T) {
-	exec, err := EngineForVersion(esapi.TemplateEngineVersion("v1"))
+	exec, err := EngineForVersion(context.Background(), esapi.TemplateEngineVersion("v1"))
 
 	require.Error(t, err)
 	assert.Nil(t, exec)
